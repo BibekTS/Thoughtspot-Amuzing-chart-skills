@@ -131,12 +131,21 @@ which library and why in one line before writing code. When the user picks one, 
 fits the shape poorly or cannot be previewed (`cdn: blocked`), say so once with the better fit, then
 use theirs unless they switch.
 
-**Updating needs a `ts` profile.** When the chart will replace an answer that already exists (the user
-names one, or asks to rebuild or update a saved chart), run `ts profiles list --json` before building, and
-look for a profile on this cluster. The update needs a backup from `ts tml export` (Step 9), and that needs
-the profile; without one, the chart would be built and then refused at the commit. If there is none, say so
-now: offer to set one up with `/ts-profile-thoughtspot`, or to save the chart as a new answer, which needs no
-backup. A new answer needs only the MCP.
+**Updating needs a working `ts` profile.** When the chart will replace an answer that already exists (the
+user names one, or asks to rebuild or update a saved chart), prove the backup (Step 9) will work before
+building: run `ts profiles list --json`, pick the profile for this cluster, and take a read-only probe
+export with it, checked the way the commit will check the backup:
+```bash
+mkdir -p ~/.cache/ts-charts/backups
+ts tml export <guid> --format JSON --profile <name> > ~/.cache/ts-charts/backups/<guid>-probe.json
+node <SKILL>/helpers/backup-check.mjs ~/.cache/ts-charts/backups/<guid>-probe.json <guid> answer
+```
+It prints `ok: true` only when the profile reaches this cluster and the Org that holds the answer, its
+token works, and the user can export it. A profile that only exists (bound to another Org, or with an
+expired token) would otherwise fail at the backup, after the chart is built. If there is no profile, or the
+probe fails, say so now with its message: offer to set one up or sign in again with
+`/ts-profile-thoughtspot`, or to save the chart as a new answer, which needs no backup. A new answer needs
+only the MCP. The probe is not the backup: take that right before the commit.
 
 If `AskUserQuestion` is not available, ask the same questions in one message as a numbered list with
 lettered options, and wait for the answers. Write the answers into `<RUNS>/<SLUG>/intent.txt` in Step 3.
@@ -152,9 +161,9 @@ Read before writing any chart code, in this order:
 5. `references/library-starters.md` — per-library starters and traps (CDN loading, drill-down, motion) learned in real tiles. **Always for MayaCharts** (its section is the starter); otherwise the first time a run uses a library.
 6. `references/examples.md` — the older charts under `examples/`, indexed by shape. Only when no library chart is close; most of its entries are superseded by the library.
 
-Read 1 to 4 on every run, 5 to 7 only when their condition holds. Nothing else needs reading
+Read 1 to 4 on every run, 5 and 6 only when their condition holds. Nothing else needs reading
 before the first attempt: `emit-checklist.md` belongs to Step 7 and `library-contract.md` to
-Step 10. All seven ship with the skill; paths are relative to the skill folder, wherever it is
+Step 10. All six ship with the skill; paths are relative to the skill folder, wherever it is
 installed.
 
 ## Step 2 — settle the data mode
@@ -373,8 +382,9 @@ or C) built on the intake search. The answer is the one object this creates; mak
    The summary lists both: `kept`, and `replaced` (for example a native chart and its axes, a table display
    mode, columns the new search drops). Tell the user what is under `replaced`.
    **The backup is required** for an update commit, and checked: export the answer first with
-   `ts tml export <guid> --format JSON --profile <name> > ~/.cache/ts-charts/backups/<guid>-<date>.json`.
-   It must be JSON (the REST export, or the same with `--parse`); right before the commit the block exports the
+   `mkdir -p ~/.cache/ts-charts/backups && ts tml export <guid> --format JSON --profile <name> > ~/.cache/ts-charts/backups/<guid>-<date>.json`.
+   It must be the JSON REST export, not saved with `--parse` (ts-cli deletes every emoji from a parsed edoc,
+   so it never matches, and `answer-pack.mjs` refuses that file); right before the commit the block exports the
    answer again and refuses (`recheck: changed`) if anything in it changed since the first export: `answer-pack.mjs` refuses a file that is
    missing, not complete JSON, not a full export of this answer (top-level guid, `answer` key, its search and
    tables), over a day old or dated ahead, or whose real path sits inside a git working tree. The block carries a
@@ -410,7 +420,8 @@ or C) built on the intake search. The answer is the one object this creates; mak
    than the tab holds, or a tile shows failure text, so a non-zero exit is a defect, not a hiccup. A tile still loading
    counts as not rendered: raise `--wait` (or `--scroll-wait` for tiles below the fold) and run it again before
    debugging the chart. `--debug-frames` prints every frame and how it was classified. A fix goes
-   back through the loop (Step 5) and Step 6, then is sent again with `--answer <guid> --commit`.
+   back through the loop (Step 5) and Step 6, then is sent again with `--answer <guid> --commit --backup <file>`, from a fresh backup (the commit
+before changed the answer, so the old one no longer matches).
 5. **Sign out**, unless the intake chose to stay signed in: the saved session is a credential and does not
    outlive the run.
    ```bash
@@ -513,6 +524,7 @@ than an honest question.
 
 | Version | Date | Summary |
 |---|---|---|
+| 4.11.0 | 2026-11-17 | From the third thoughtspot-agent-skills PR 711 review. **A `--parse` backup is refused**: ts-cli deletes every emoji from a parsed edoc, so it never matched the live answer. **The intake proves the profile**: a read-only probe export checked by `node helpers/backup-check.mjs <file> <guid> answer` (new CLI entry), which fails for a profile bound to another Org or with an expired token, and names a refused export (FORBIDDEN) as such. The backup command creates `~/.cache/ts-charts/backups/` first. Step 9 resends a fix with `--backup` from a fresh export; Step 1 counts six references |
 | 4.10.0 | 2026-11-08 | From the second thoughtspot-agent-skills PR 711 review. Step 9 describes the backup fingerprint as it is (the whole answer, keys sorted, without any `fqn`), so a refusal for an older backup can be explained. **The intake checks for a `ts` profile** when the chart will replace an existing answer, since the backup needs one. Open item #1 is narrowed to the column order (the chart's `client_state` is left to the mock) and says which code it ran on. `.preview-only` is cleared on the four charts seen on a cluster (`pulse-kpi-sales`, `kpi-ring`, `where-state-bubbles`, `where-hex-cartogram`). The doctor's Claude-app fix pins `playwright-core@1.62.1` |
 | 4.9.0 | 2026-11-05 | From the thoughtspot-agent-skills PR 711 review, and its first live run (ps-internal 26.11.0.cl). **The answer backup's fingerprint is the whole answer, keys sorted, without any `fqn`**: the sandbox exports with fqns and `ts tml export` does not, so a CLI backup never matched before. `backup-check.mjs`, `answer-patch.js` and the liveboard's `patch.js` share one fingerprint (the whole visualization without `id`, `viz_guid` and `fqn`). **`cluster-shot.mjs` sees MayaCharts tiles**: it walks shadow roots for marks, nodes and failure texts, where it read every `<maya-chart>` tile as blank. `env.mjs` notes that `/home/claude` is the claude.ai sandbox home. Open items #1 to #3 verified live |
 | 4.8.0 | 2026-11-02 | From the thoughtspot-agent-skills PR 671 review. **Answer updates keep more:** the table's column order (new columns last) and the custom chart's own `client_state`, and the round trip checks both (`client_state` / `client_state_v2` parsed), and the block exports the answer again right before the commit and refuses if it changed. **Backups are checked by content:** JSON only (`ts tml export <guid> --format JSON`), complete, and carrying a fingerprint per visualization (name, search, chart type, decoded chart code, note) that the sandbox compares with the live object, so an id list, an older export or another object's export is refused (`helpers/backup-check.mjs`). **Pinned scripts everywhere:** `helpers/pin-check.mjs` refuses a chart whose scripts (tags, protocol-relative URLs, inline scripts, loader URLs) lack an exact x.y.z version or an integrity value beside them, or that imports an ES module from a URL, in `answer-pack`, `liveboard-pack` and `lean-lint`; the contract and starters say so. **MayaCharts is pinned by the skill** (`MAYA` in `helpers/env.mjs`, 0.18.1 with both integrity values), not by npm's latest at build time; the doctor checks the CDN still serves those bytes and names a newer release without adopting it, and `lean-lint` fails a tile on another pin. **No REST in SKILL.md:** the intake, model columns and fixture calls are versioned blocks under `helpers/mcp/`, printed by `helpers/mcp-block.mjs` and tested against a mock `ts`. The preview server answers only `localhost` / `127.0.0.1` Host headers (DNS rebinding), a slug is letters, digits, - and _ (`library-emit`, `chartDirOf`), `examples/League Table` is `examples/League-table`, `us-states.js` carries the us-atlas ISC notice, `library.md` no longer claims every chart was screenshotted in a cluster, and `references/open-items.md` lists what is not verified live |
