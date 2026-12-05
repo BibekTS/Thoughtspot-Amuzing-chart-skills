@@ -99,3 +99,19 @@ does is the intent and has not been confirmed on a screenshot.
 
 **Action (BL-552, target 2027-01-31):** Screenshot a monthly tile with the filter applied in the last days of a
 month.
+
+---
+
+## #6 — A multi-block run with a changed spec, on 26.11 — DEFERRED 2026-11-17 (BL-552)
+
+From the third and fourth PR 711 reviews. Covered by the mock only: every block but the last of a run carries
+each spec tile it does not write over unchanged, both the tiles a later block carries (`pending`) and spec tiles
+outside the run (`heldForLastBlock`), so a run whose spec retitles a tile, or changes its search, commits every
+block (mock scenarios "a multi-block run that retitles a later tile ..." and "... a tile outside the run ...").
+
+A rebuilt tile is sent with the `viz_guid` it had, only when the tile is its own slug's. That 26.11 keeps a sent
+`viz_guid` is shown by #1: its round trip compares every field but `id` of each visualization the skill does not
+own (the user's native chart, note and copy), each sent with its `viz_guid`, and returned `roundTripAllOk: true`.
+
+**Action (BL-552, target 2027-01-31):** In the same live run as #4, retitle one tile outside the run and change
+another's search, run `--commit` on two other slugs with a small `--max`, and confirm every block commits.

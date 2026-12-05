@@ -45,7 +45,8 @@ const ownerOf = (c) => { const m = c && OWNER.exec(c.js); return m ? m[1].toLowe
 const strip = (js) => js.replace(MARK, '').replace(OWNER, '');
 const stable = (x) => Array.isArray(x) ? '[' + x.map(stable).join(',') + ']' : x && typeof x === 'object' ? '{' + Object.keys(x).filter((k) => x[k] !== undefined).sort().map((k) => JSON.stringify(k) + ':' + stable(x[k])).join(',') + '}' : JSON.stringify(x);
 // A visualization's fingerprint, the same as the chart skill's helpers/backup-check.mjs computes from the backup
-// file: the whole visualization, keys sorted, except its id and viz_guid (ThoughtSpot renumbers them on import)
+// file: the whole visualization, keys sorted, except its id (ThoughtSpot renumbers ids on import), its viz_guid
+// (kept when sent, new for a tile rebuilt without one)
 // and every `fqn` (an export holds them only when asked, and a backup may be exported either way).
 const noFqn = (x) => JSON.parse(JSON.stringify(x, (k, v) => (k === 'fqn' ? undefined : v)));
 const fpOf = async (v) => { const { id, viz_guid, ...rest } = v || {}; return (await sha256(stable(noFqn(rest)))).slice(0, 16); };
@@ -61,7 +62,7 @@ if (P.core && !P.core.ref) for (const k of ['js', 'css']) if ((await sha256(P.co
 if (badSha.length) return { refused: 'CHECKSUM MISMATCH - nothing written, resend this block unchanged', badSha };
 
 // 2. current Liveboard
-const spec = P.spec, LB = spec.liveboard, model = LB.model, LBG = String(LB.guid).toLowerCase();
+const spec = P.spec, LB = spec.liveboard, model = LB.model, LBG = String(LB.guid).toLowerCase(), MODELG = String(model.guid).toLowerCase();
 const nameOf = (v) => (v && v.answer && v.answer.name) || (v && v.id) || '?';
 // export_fqn: a tile is kept as it is only when its answer names the model by fqn, and an export holds fqns only
 // when asked (without it every kept tile was rebuilt from a new search). The backup fingerprint ignores fqns.
@@ -205,6 +206,7 @@ const used = new Set(Object.keys(vizById));
 let nId = 0;
 const freshId = () => { let id; do id = 'Viz_' + (++nId); while (used.has(id)); used.add(id); return id; };
 const taken = new Set();
+const otherOwn = (id, slug) => Object.keys(idBySlug).some((s) => s !== slug && idBySlug[s] === id && specSlugs.has(s));
 const COLS = {}, vizzes = [], specTabs = [], report = [], excluded = [];
 for (const tab of spec.tabs) {
   const tiles = [];
@@ -217,13 +219,33 @@ for (const tab of spec.tabs) {
     if (P.tiles[t.slug] && P.tiles[t.slug].body) { const bd = P.tiles[t.slug].body; code = { js: core.js + bd.js, css: bd.cssWhole || core.css + bd.css, html: bd.html }; from = 'payload'; }
     else if (P.tiles[t.slug]) { const f = P.tiles[t.slug].f; code = f.lean ? { js: mark(f.js), css: f.css, html: f.html } : { js: core.js + '\n' + mark(f.js), css: core.css + '\n' + f.css, html: f.html }; from = 'payload'; }
     else if (bySlug[t.slug]) { code = bySlug[t.slug]; from = 'kept'; }
-    else if (byPos[pos]) { code = byPos[pos]; from = 'kept (position)'; }
+    else if (byPos[pos] && !otherOwn(idByPos[pos], t.slug)) { code = byPos[pos]; from = 'kept (position)'; }
     else { report.push({ slug: t.slug, from: (P.pending || []).includes(t.slug) ? 'pending' : 'MISSING - not on the Liveboard and not in this payload' }); continue; }
     if (from !== 'payload' && !ownerOf(code)) {
       code = { ...code, js: MARK.test(code.js) ? mark(code.js) : code.js.replace(END_JS, END_JS + '\n/* amuzing-slug: ' + t.slug + ' */\n' + OWNER_LINE) };
       from = 'kept, marked';
     }
-    const prevId = [idBySlug[t.slug], idByPos[pos]].find((x) => x && !taken.has(x));
+    // The tile already here: its own slug's first, else whatever owned tile sits at its spec position, unless that is
+    // another spec slug's own tile (one the spec moved, with --relayout): that one keeps its id and viz_guid.
+    const prevId = [idBySlug[t.slug], idByPos[pos]].find((x) => x && !taken.has(x) && !otherOwn(x, t.slug));
+    // Every block but the last of a run leaves each tile it does not write exactly as it is (its title, description,
+    // search and code), only placed at its spec position: a later block, or the last one, writes it, and checks it
+    // against the backup taken before the run, so no earlier block may change it. Rewriting it early gave it the
+    // spec's new title, or ran its new search with its old code, and the next block then refused, saying the
+    // Liveboard had changed since the backup. That covers tiles a later block carries (pending) and spec tiles
+    // outside the run (held: retitled, re-searched, marked or adopted in the last block). So every block leaves a
+    // working Liveboard, each tile with the code, search and title it was built with.
+    const hold = (P.pending || []).includes(t.slug) ? 'pending' : P.last === false ? 'held for the last block' : null;
+    if (from !== 'payload' && hold && prevId) {
+      taken.add(prevId);
+      vizzes.push(vizById[prevId]);
+      if (t.filters === false) excluded.push(prevId); // filters live outside the tile, and keep skipping it meanwhile
+      tiles.push({ visualization_id: prevId, x: t.x, 'y': t.y, height: t.h, width: t.w });
+      // The proof checks it comes back with the code it has (unmarked, if it had no marker yet).
+      const pc = codeOf(vizById[prevId]) || code;
+      report.push({ slug: t.slug, from: hold, id: prevId, js: (await sha256(pc.js)).slice(0, 12), css: (await sha256(pc.css)).slice(0, 12) });
+      continue;
+    }
     // The search is run only for tiles this block composes afresh: charts in the payload, kept tiles whose search
     // or model changed, and kept tiles that need a marker. A kept tile whose code is untouched and whose answer
     // already runs the spec's search on the spec's model is carried over as it is (title and description from
@@ -231,7 +253,7 @@ for (const tab of spec.tabs) {
     // costs one searchdata call per distinct search it rebuilds, not one per spec tile, and every search that
     // does run still refuses the commit when it fails.
     const prev = prevId && vizById[prevId], pa = prev && prev.answer;
-    const sameAnswer = (from === 'kept' || from === 'kept (position)') && prevId === (from === 'kept' ? idBySlug[t.slug] : idByPos[pos]) && pa && pa.search_query === t.search && (pa.tables || []).some((x) => x && x.fqn === model.guid) && Array.isArray(pa.answer_columns) && pa.answer_columns.length > 0;
+    const sameAnswer = (from === 'kept' || from === 'kept (position)') && prevId === (from === 'kept' ? idBySlug[t.slug] : idByPos[pos]) && pa && pa.search_query === t.search && (pa.tables || []).some((x) => x && String(x.fqn || '').toLowerCase() === MODELG) && Array.isArray(pa.answer_columns) && pa.answer_columns.length > 0;
     if (sameAnswer) {
       const answer = { ...pa, name: t.title };
       if (t.description) answer.description = t.description; else delete answer.description;
@@ -267,10 +289,12 @@ for (const tab of spec.tabs) {
       display_mode: 'CHART_MODE'
     };
     if (t.description) answer.description = t.description;
-    // An owned tile keeps its visualization id, so filters and anything else that points at it still resolve.
+    // An owned tile keeps its visualization id, so filters and anything else that points at it still resolve, and its
+    // viz_guid, which embeds address the tile by; the viz_guid only when the tile is its own slug's, never one it
+    // took over by position.
     const id = prevId || freshId();
     taken.add(id);
-    vizzes.push({ id, answer });
+    vizzes.push(prev && prev.viz_guid && prevId === idBySlug[t.slug] ? { id, viz_guid: prev.viz_guid, answer } : { id, answer });
     if (t.filters === false) excluded.push(id);
     tiles.push({ visualization_id: id, x: t.x, 'y': t.y, height: t.h, width: t.w });
     report.push({ slug: t.slug, from, id, js: (await sha256(code.js)).slice(0, 12), css: (await sha256(code.css)).slice(0, 12) });
@@ -349,7 +373,8 @@ const summary = {
   keptByPosition: report.filter((r) => r.from === 'kept (position)').length,
   marked: report.filter((r) => r.from === 'kept, marked').map((r) => r.slug),
   problems: [...report.filter((r) => /MISSING|FAILED/.test(r.from)), ...conflicts.map((c) => ({ from: c }))],
-  pending: report.filter((r) => r.from === 'pending').map((r) => r.slug)
+  pending: report.filter((r) => r.from === 'pending').map((r) => r.slug),
+  heldForLastBlock: report.filter((r) => r.from === 'held for the last block').map((r) => r.slug)
 };
 if (removed.length) summary.removed = removed;
 if (droppedTabs.length) summary.droppedTabs = droppedTabs;
@@ -362,9 +387,12 @@ if (summary.tmlKB > 2000) summary.warning = 'TML over 2 MB; imports near 2.8 MB 
 // a tile marked as the skill's may still be a user's copy, so owned tiles count too. Only a new, empty Liveboard
 // needs none. Later blocks of one commit run see the tiles the earlier blocks wrote, which a backup taken before
 // the run cannot hold: only those are exempt, each recognised by its owner marker, a slug an earlier block of
-// this run carried (P.runBody) and a body that is exactly that library chart's. Anything else, a user's copy of
-// a skill tile included, must be in the backup, so a later block pasted on its own still needs one.
-const runTile = async (v) => { const c = codeOf(v), m = c && MARK.exec(c.js); return !!(m && ownerOf(c) === LBG && P.runBody && P.runBody[m[1]] && (await sha256(strip(bodyOf(c).js).trim())) === P.runBody[m[1]]); };
+// this run carried (P.runBody), a body that is exactly that library chart's, and the spec position of that slug,
+// where the earlier block put it. A user's copy has the same code by construction, so only its position tells it
+// apart: anything off its slug's spec position, a copy included, must be in the backup, and a later block pasted
+// on its own still needs one.
+const posOfViz = {}; for (const tab of ((doc0.layout && doc0.layout.tabs) || [])) for (const tl of tab.tiles || []) posOfViz[tl.visualization_id] = tab.name + '|' + tl.x + '|' + tl.y;
+const runTile = async (v) => { const c = codeOf(v), m = c && MARK.exec(c.js); return !!(m && ownerOf(c) === LBG && P.runBody && P.runBody[m[1]] && specPos[posOfViz[v.id]] === m[1] && (await sha256(strip(bodyOf(c).js).trim())) === P.runBody[m[1]]); };
 const vis0 = [];
 for (const v of doc0.visualizations || []) if (!(await runTile(v))) vis0.push(v);
 let backupRefusal = vis0.length && !P.backup ? 'NOT COMMITTED - this Liveboard holds ' + vis0.length + ' visualization(s); export a backup (ts tml export <guid> --format JSON) and build the block with --backup <file>' : null;
